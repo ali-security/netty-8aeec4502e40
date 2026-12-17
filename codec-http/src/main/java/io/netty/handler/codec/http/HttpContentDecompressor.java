@@ -25,15 +25,11 @@ import static io.netty.handler.codec.http.HttpHeaderValues.ZSTD;
 
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.compression.Brotli;
-import io.netty.handler.codec.compression.BrotliDecoder;
-import io.netty.handler.codec.compression.JZlibDecoder;
-import io.netty.handler.codec.compression.JdkZlibDecoder;
 import io.netty.handler.codec.compression.SnappyFrameDecoder;
 import io.netty.handler.codec.compression.ZlibCodecFactory;
 import io.netty.handler.codec.compression.ZlibDecoder;
 import io.netty.handler.codec.compression.ZlibWrapper;
 import io.netty.handler.codec.compression.Zstd;
-import io.netty.handler.codec.compression.ZstdDecoder;
 import io.netty.util.internal.PlatformDependent;
 import io.netty.util.internal.SystemPropertyUtil;
 
@@ -119,7 +115,7 @@ public class HttpContentDecompressor extends HttpContentDecoder {
         // each decompression buffer, so they get the very same guard to make the limit cumulative as well.
         if (Brotli.isAvailable() && BR.contentEqualsIgnoreCase(contentEncoding)) {
             return new EmbeddedChannel(ctx.channel().id(), ctx.channel().metadata().hasDisconnect(),
-              ctx.channel().config(), new BrotliDecoder(),
+              ctx.channel().config(), new HttpBrotliDecoder(),
               new HttpDecompressionAllocationGuard(maxAllocation));
         }
 
@@ -131,7 +127,7 @@ public class HttpContentDecompressor extends HttpContentDecoder {
 
         if (Zstd.isAvailable() && ZSTD.contentEqualsIgnoreCase(contentEncoding)) {
             return new EmbeddedChannel(ctx.channel().id(), ctx.channel().metadata().hasDisconnect(),
-                    ctx.channel().config(), new ZstdDecoder(),
+                    ctx.channel().config(), new HttpZstdDecoder(),
                     new HttpDecompressionAllocationGuard(maxAllocation));
         }
 
@@ -140,18 +136,15 @@ public class HttpContentDecompressor extends HttpContentDecoder {
     }
 
     /**
-     * Creates the {@link ZlibDecoder} used for {@code gzip} / {@code deflate} while honoring the configured
-     * {@code maxAllocation}. {@link ZlibCodecFactory} has no factory method that accepts a {@code maxAllocation}
-     * here, so its decoder selection is reproduced locally instead of silently dropping the limit.
+     * Creates the {@link ZlibDecoder} used for {@code gzip} / {@code deflate}, choosing between the JDK and the
+     * JZlib based implementation like {@link ZlibCodecFactory} does. The decoders forward their output in bounded
+     * buffers as it is produced; the configured {@code maxAllocation} is enforced by the
+     * {@link HttpDecompressionAllocationGuard} that follows them.
      */
     private ZlibDecoder newZlibDecoder(ZlibWrapper wrapper) {
-        if (maxAllocation == 0) {
-            // No limit configured, keep using the factory so the behavior is completely unchanged.
-            return ZlibCodecFactory.newZlibDecoder(wrapper);
-        }
         if (PlatformDependent.javaVersion() < 7 || NO_JDK_ZLIB_DECODER) {
-            return new JZlibDecoder(wrapper, maxAllocation);
+            return new HttpJZlibDecoder(wrapper);
         }
-        return new JdkZlibDecoder(wrapper, true, maxAllocation);
+        return new HttpJdkZlibDecoder(wrapper, true);
     }
 }
