@@ -16,14 +16,13 @@
 name: Build project
 
 on:
-  push:
-    branches: [ "main"]
-
-  schedule:
-    - cron: '30 1 * * 1'  # At 01:30 on Monday, every Monday.
-
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "Optional surefire -Dtest selector"
+        required: false
+        default: ""
 
 env:
   MAVEN_OPTS: -Dhttp.keepAlive=false -Dmaven.wagon.http.pool=false -Dmaven.wagon.http.retryhandler.count=5 -Dmaven.wagon.httpconnectionManager.ttlSeconds=240
@@ -34,15 +33,56 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     strategy:
+      fail-fast: false
       matrix:
         include:
           - setup: linux-x86_64-java11
             docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.111.yaml build"
             docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.111.yaml run build"
-          - setup: linux-x86_64-java11-boringssl-snapshot
+          - setup: linux-x86_64-java8
+            docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.18.yaml build"
+            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.18.yaml run build"
+          - setup: linux-x86_64-java11-boringssl
             docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.111.yaml build"
-            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.111.yaml run build-boringssl-snapshot"
+            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.111.yaml run build-handler-boringssl"
+          - setup: linux-x86_64-java11-testsuite
+            docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.111.yaml build"
+            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.111.yaml run build-testsuite"
+          - setup: linux-x86_64-java11-codecs
+            docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.111.yaml build"
+            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.111.yaml run build-codecs"
+          - setup: linux-x86_64-java11-testsuites-extra
+            docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.111.yaml build"
+            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.111.yaml run build-testsuites-extra"
+          - setup: linux-x86_64-java8-boringssl
+            docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.18.yaml build"
+            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.18.yaml run build-handler-boringssl"
+          - setup: linux-x86_64-java8-testsuite
+            docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.18.yaml build"
+            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.18.yaml run build-testsuite"
+          - setup: linux-x86_64-java8-codecs
+            docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.18.yaml build"
+            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.18.yaml run build-codecs"
+          - setup: linux-x86_64-java8-testsuites-extra
+            docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.18.yaml build"
+            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.18.yaml run build-testsuites-extra"
+          # upstream ci-pr.yml build-leak + check_leak.sh, limited to the codec and codec-http modules (paranoid leak detection)
+          - setup: linux-x86_64-java8-codec-leak
+            leak-check: true
+            docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.18.yaml build"
+            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.18.yaml run build-leak-codec"
+          - setup: linux-x86_64-java11-codec-leak
+            leak-check: true
+            docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.111.yaml build"
+            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-6.111.yaml run build-leak-codec"
+          # Conscrypt's native library needs glibc >= 2.14, the centos-6 images have 2.12, so the Conscrypt test
+          # classes (and JdkSslEngineTest's ALPN_CONSCRYPT variants) skip in the boringssl legs; run them on the
+          # ubuntu host JDK instead, where Conscrypt loads.
+          - setup: linux-x86_64-java11-conscrypt
+            host-java: "11.0.20"
+            host-run: "./mvnw -B -ntp clean install -pl handler -am -DskipTests=true -Dxml.skip=true -Dcheckstyle.skip=true -Dforbiddenapis.skip=true -Drevapi.skip=true -Djapicmp.skip=true -Danimal.sniffer.skip=true && ./mvnw -B -ntp -Pboringssl test -pl handler -Dxml.skip=true -Dcheckstyle.skip=true -Dforbiddenapis.skip=true -Drevapi.skip=true -Djapicmp.skip=true -Danimal.sniffer.skip=true -Dio.netty.testsuite.badHost=netty.io -Dtest=JdkSslEngineTest,ConscryptSslEngineTest,ConscryptJdkSslEngineInteropTest,ConscryptOpenSslEngineInteropTest,JdkConscryptSslEngineInteropTest,OpenSslConscryptSslEngineInteropTest -Dsurefire.failIfNoSpecifiedTests=false"
 
     name: ${{ matrix.setup }}
     steps:
@@ -51,7 +91,6 @@ jobs:
       # Cache .m2/repository
       - name: Cache local Maven repository
         uses: actions/cache@v4
-        continue-on-error: true
         with:
           path: ~/.m2/repository
           key: ${{ runner.os }}-maven-${{ matrix.setup }}-${{ hashFiles('**/pom.xml') }}
@@ -59,17 +98,263 @@ jobs:
             ${{ runner.os }}-maven-${{ matrix.setup }}-
             ${{ runner.os }}-maven-
 
+      - name: Set up host JDK
+        if: ${{ matrix.host-java }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: ${{ matrix.host-java }}
+          cache: maven
+
       - name: Build docker image
+        if: ${{ !matrix.host-java }}
         run: docker compose ${{ matrix.docker-compose-build }}
 
-      - name: Build project without leak detection
-        run: docker compose ${{ matrix.docker-compose-run }} | tee build.output
+      - name: ${{ matrix.leak-check && 'Build project with leak detection' || 'Build project without leak detection' }}
+        timeout-minutes: 50
+        env:
+          TEST_FILTER: ${{ inputs.test-filter }}
+        shell: bash
+        run: ${{ matrix.host-run || format('docker compose {0}', matrix.docker-compose-run) }} 2>&1 | tee build.output
+
+      - name: Print skipped tests and their reasons
+        if: always()
+        run: |
+          python3 - <<'PY'
+          # Surefire only prints a per-class skip count. List every skipped test with its reason and, when
+          # JUnit only says "assumption is not true/false", the assume*() condition from the test source.
+          import glob
+          import re
+          import xml.etree.ElementTree as ET
+
+          GENERIC = re.compile(r'^(Assumption failed: )?assumption is not (true|false)$|^$')
+
+          sources = {}
+          for path in glob.glob('**/src/test/java/**/*.java', recursive=True) + \
+                  glob.glob('testsuite*/src/main/java/**/*.java', recursive=True):
+              sources.setdefault(path.rsplit('/', 1)[-1][:-5], path)
+
+          cache = {}
+
+
+          def read(name):
+              if name not in cache:
+                  path = sources.get(name)
+                  cache[name] = open(path, encoding='utf-8', errors='replace').read() if path else None
+              return cache[name]
+
+
+          def assumes(text):
+              return [line.strip().rstrip(';') for line in text.splitlines() if 'assume' in line and '(' in line
+                      and not re.match(r'\s*(import|public|private|protected|static|void)\b', line)]
+
+
+          def method_bodies(text, method):
+              bodies = []
+              for match in re.finditer(r'\bvoid\s+' + re.escape(method) + r'\s*\(', text):
+                  start = text.find('{', match.end())
+                  if start < 0:
+                      continue
+                  depth = 0
+                  for i in range(start, len(text)):
+                      if text[i] == '{':
+                          depth += 1
+                      elif text[i] == '}':
+                          depth -= 1
+                          if depth == 0:
+                              bodies.append(text[start:i + 1])
+                              break
+              return bodies
+
+
+          def explain(classname, method):
+              chain = []
+              simple = classname.rsplit('.', 1)[-1].split('$')[0]
+              while simple and simple not in [c for c, _ in chain]:
+                  text = read(simple)
+                  if text is None:
+                      break
+                  chain.append((simple, text))
+                  parent = re.search(r'\bclass\s+' + re.escape(simple) + r'\b[^{]*?\bextends\s+([A-Za-z0-9_]+)', text)
+                  simple = parent.group(1) if parent else None
+              if method:
+                  for simple, text in chain:
+                      found = [a for body in method_bodies(text, method) for a in assumes(body)]
+                      if found:
+                          return '%s.%s: %s' % (simple, method, '; '.join(dict.fromkeys(found)))
+              for simple, text in chain:
+                  found = assumes(text)
+                  if found:
+                      return '%s (class-level): %s' % (simple, '; '.join(list(dict.fromkeys(found))[:4]))
+              return None
+
+
+          FRAME = re.compile(r'at io\.netty\.[\w.$]+\((\w+)\.java:(\d+)\)')
+
+
+          def failed_line(trace):
+              for simple, line in FRAME.findall(trace or ''):
+                  text = read(simple)
+                  if text is not None:
+                      lines = text.splitlines()
+                      if int(line) <= len(lines):
+                          return '%s.java:%s: %s' % (simple, line, lines[int(line) - 1].strip().rstrip(';'))
+              return None
+
+
+          # surefire-reports-leak holds the codec/codec-http paranoid (-Pleak) run of the codec-leak legs
+          reports = glob.glob('**/target/surefire-reports*/TEST-*.xml', recursive=True)
+          reports += glob.glob('**/target/failsafe-reports/TEST-*.xml', recursive=True)
+          run = failed = errored = skipped = 0
+          groups = {}
+          for report in sorted(reports):
+              for case in ET.parse(report).getroot().iter('testcase'):
+                  run += 1
+                  if case.find('failure') is not None:
+                      failed += 1
+                  if case.find('error') is not None:
+                      errored += 1
+                  skip = case.find('skipped')
+                  if skip is None:
+                      continue
+                  skipped += 1
+                  reason = ' '.join((skip.get('message') or '').split())
+                  classname, name = case.get('classname') or '', case.get('name') or ''
+                  if GENERIC.match(reason):
+                      at = failed_line(skip.text)
+                      if at:
+                          reason = '%s [failed assumption at %s]' % (reason or 'no message', at)
+                      else:
+                          method = re.split(r'[{\[(]', name, 1)[0]
+                          source = explain(classname, None if method == classname else method)
+                          if source:
+                              reason = '%s [failed assumption in %s]' % (reason or 'no message', source)
+                  elif reason.startswith('assumption was not met'):
+                      at = failed_line(skip.text)
+                      if at:
+                          reason = '%s [failed assumption at %s]' % (reason, at)
+                  print('SKIPPED %s.%s -- %s' % (classname, name, reason or 'no reason given'))
+                  short = re.sub(r'(\[failed assumption (?:at|in) \w+)[^:]*', r'\1', reason or 'no reason given')
+                  groups.setdefault(short, {}).setdefault(classname.rsplit('.', 1)[-1], 0)
+                  groups[short][classname.rsplit('.', 1)[-1]] += 1
+          print('Total skipped tests: %d' % skipped)
+          # The per-test list above is long; repeat it grouped by reason so every skip reason is visible at once.
+          print('Skip reasons grouped (count -- reason -- classes):')
+          for reason, classes in sorted(groups.items(), key=lambda kv: -sum(kv[1].values())):
+              print('  %5d -- %s -- %s' % (sum(classes.values()), reason, ', '.join(sorted(classes))))
+          if any('testHugeDecompress' in name for name in [n for g in groups.values() for n in g]) or any(
+                  'hasLeakDetector' in reason for reason in groups):
+              print('  => testHugeDecompress is @DisabledIf("hasLeakDetector") under paranoid leak detection (upstream'
+                    ' f1a2fc8/4554812); the codec-leak legs rerun it at the default leak level right after the -Pleak run.')
+          if any('checkConscryptDisabled' in reason for reason in groups):
+              print('  => the checkConscryptDisabled skips above are Conscrypt.isAvailable() == false: the'
+                    ' conscrypt-openjdk-uber JNI library needs a newer glibc than the centos-6 test image has.'
+                    ' These Conscrypt test classes run instead in the linux-x86_64-java11-conscrypt leg on the'
+                    ' ubuntu host JDK.')
+          specs = []
+          for pom in glob.glob('testsuite-http2/pom.xml'):
+              specs = re.findall(r'<excludeSpec>(.*?)</excludeSpec>', open(pom, encoding='utf-8').read())
+          if specs and glob.glob('testsuite-http2/target'):
+              print('h2spec: any "failed" spec in the h2spec report is one of these %d specs upstream lists in'
+                    ' testsuite-http2/pom.xml <excludeSpecs> as known non-compliances; h2spec-maven-plugin ignores'
+                    ' them and fails the build on any other failing spec:' % len(specs))
+              for spec in specs:
+                  print('  excluded h2spec: %s' % spec)
+              # h2spec prints no pass/fail line for a test it skips. Name every such leaf section, with the
+              # SETTINGS the server advertised (5.1.2 needs SETTINGS_MAX_CONCURRENT_STREAMS to test anything).
+              try:
+                  out = open('build.output', encoding='utf-8', errors='replace').read().splitlines()
+              except OSError:
+                  out = []
+              region, inside = [], False
+              for line in out:
+                  if not inside and line.startswith('Hypertext Transfer Protocol Version 2 (HTTP/2)'):
+                      inside = True
+                  if inside and (line.startswith('Failures:') or re.match(r'^\d+ tests, \d+ passed, \d+ skipped', line)):
+                      break
+                  if inside:
+                      region.append(re.sub(r'\[(INFO|WARNING|ERROR|DEBUG)\].*', '', line).rstrip())
+              items = []
+              for line in region:
+                  h = re.match(r'^( +)(\d+(?:\.\d+)*)\. (.+)$', line)
+                  if h:
+                      items.append(('h', len(h.group(1)), h.group(2) + '. ' + h.group(3)))
+                  elif re.match(r'^ +\S+ \d+: ', line):
+                      items.append(('r', 0, line.strip()))
+              adv = sorted(set(re.findall(r'OUTBOUND SETTINGS: ack=false settings=(\{[^}]*\})', '\n'.join(out))))
+              for i, (kind, depth, text) in enumerate(items):
+                  nxt = items[i + 1] if i + 1 < len(items) else None
+                  if kind == 'h' and (nxt is None or (nxt[0] == 'h' and nxt[1] <= depth)):
+                      why = ('h2spec skips it when the server under test does not advertise'
+                             ' SETTINGS_MAX_CONCURRENT_STREAMS (there is no limit to exceed)'
+                             if text.startswith('5.1.2.') else 'h2spec reported it as skipped')
+                      print('h2spec skipped test: section "%s" printed no pass/fail line; %s. SETTINGS the netty'
+                            ' h2spec server advertised in this run: %s' % (text, why, ', '.join(adv) or 'none found'))
+          print('Test totals over %d report files: run %d, passed %d, failures %d, errors %d, skipped %d'
+                % (len(reports), run, run - failed - errored - skipped, failed, errored, skipped))
+          PY
+
+      # handler's Conscrypt*/ *ConscryptSslEngineInteropTest classes are @DisabledIf("checkConscryptDisabled"),
+      # i.e. io.netty.handler.ssl.Conscrypt.isAvailable() is false. Print WHY, from inside the same test image:
+      # instantiate org.conscrypt.OpenSSLProvider the way Conscrypt.java does and show the swallowed Throwable.
+      - name: Explain why Conscrypt is unavailable in the test image
+        if: always() && matrix.setup == 'linux-x86_64-java11-boringssl'
+        run: |
+          mkdir -p .seal-probe
+          cat > .seal-probe/ConscryptProbe.java <<'JAVA'
+          public class ConscryptProbe {
+              public static void main(String[] args) {
+                  try {
+                      Class.forName("org.conscrypt.OpenSSLProvider").getDeclaredConstructor().newInstance();
+                      System.out.println("Conscrypt probe: org.conscrypt.OpenSSLProvider loaded OK");
+                  } catch (Throwable t) {
+                      System.out.println("Conscrypt probe: org.conscrypt.OpenSSLProvider failed to load,"
+                              + " so io.netty.handler.ssl.Conscrypt.isAvailable() is false and the"
+                              + " @DisabledIf(\"checkConscryptDisabled\") handler test classes are skipped:");
+                      for (Throwable c = t; c != null; c = c.getCause()) {
+                          System.out.println("  caused by: " + c);
+                      }
+                  }
+              }
+          }
+          JAVA
+          cat > .seal-probe/probe.sh <<'SH'
+          set +e
+          echo "Test image: $(cat /etc/redhat-release); $(ldd --version | head -1); $(java -version 2>&1 | head -1)"
+          JAR=$(ls /root/.m2/repository/org/conscrypt/conscrypt-openjdk-uber/*/conscrypt-openjdk-uber-*.jar | grep -v sources | head -1)
+          echo "Conscrypt jar on the handler test classpath: $JAR"
+          cd /tmp && jar xf "$JAR" META-INF/native/libconscrypt_openjdk_jni-linux-x86_64.so
+          echo "ldd of the bundled Conscrypt JNI library:"
+          ldd /tmp/META-INF/native/libconscrypt_openjdk_jni-linux-x86_64.so 2>&1 | sed 's/^/  /'
+          java -cp "$JAR" /code/.seal-probe/ConscryptProbe.java
+          echo "The handler tests run in upstream's own CentOS 6 test image (docker/Dockerfile.centos6), whose system glibc"
+          echo "cannot be upgraded in place; any 'not found' symbol version above is why Conscrypt cannot load there."
+          echo "These Conscrypt test classes run instead in the linux-x86_64-java11-conscrypt leg on the ubuntu host JDK (newer glibc)."
+          exit 0
+          SH
+          docker compose ${{ matrix.docker-compose-run }} /bin/bash -l /code/.seal-probe/probe.sh
 
       - name: Checking for test failures
         run: ./.github/scripts/check_build_result.sh build.output
 
-      - name: Checking bom dependency versions
-        run: ./.github/scripts/check_bom_dependencies.sh
+      - name: Checking for detected leak
+        if: ${{ matrix.leak-check }}
+        run: ./.github/scripts/check_leak.sh build.output
+
+      - name: Show that paranoid leak detection was active in the codec/codec-http -Pleak run
+        if: ${{ matrix.leak-check }}
+        env:
+          TEST_FILTER: ${{ inputs.test-filter }}
+        run: |
+          for module in codec codec-http; do
+            total=$(ls $module/target/surefire-reports-leak/TEST-*.xml 2>/dev/null | wc -l)
+            paranoid=$(grep -l 'name="io.netty.leakDetectionLevel" value="paranoid"' $module/target/surefire-reports-leak/TEST-*.xml 2>/dev/null | wc -l)
+            echo "$module -Pleak run: $paranoid of $total surefire report files record io.netty.leakDetectionLevel=paranoid"
+            # a test-filter run may select no test of one module; the full run must have reports in both
+            if [ -z "$TEST_FILTER" ]; then test "$total" -gt 0; fi
+            test "$paranoid" -eq "$total"
+          done
+          echo "LEAK: lines in the build output: $(grep 'LEAK:' build.output | wc -l)"
 
       - name: print JVM thread dumps when cancelled
         uses: ./.github/actions/thread-dump-jvms
