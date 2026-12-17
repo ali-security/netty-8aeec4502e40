@@ -30,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class HttpServerCodecTest {
@@ -582,6 +583,101 @@ public class HttpServerCodecTest {
         buf.release();
 
         assertFalse(ch.finishAndReleaseAll());
+    }
+
+    @Test
+    public void testMaxPipelineDepthLimited() {
+        HttpServerCodec codec = new HttpServerCodec(new HttpDecoderConfig(), 2);
+        final EmbeddedChannel ch = new EmbeddedChannel(codec);
+
+        final ByteBuf request = Unpooled.copiedBuffer(
+                "GET / HTTP/1.1\r\nHost: netty.io\r\nContent-Length: 0\r\n\r\n", CharsetUtil.US_ASCII);
+        try {
+            assertTrue(ch.writeInbound(request.retainedDuplicate()));
+            HttpRequest req = ch.readInbound();
+            LastHttpContent content = ch.readInbound();
+            content.release();
+            assertTrue(ch.writeInbound(request.retainedDuplicate()));
+            req = ch.readInbound();
+            content = ch.readInbound();
+            content.release();
+
+            assertThrows(DecoderException.class, new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    ch.writeInbound(request.retainedDuplicate());
+                }
+            });
+
+            // This one will be just discarded
+            assertFalse(ch.writeInbound(
+                request.retainedDuplicate()));
+
+            // Writing the response will close the channel.
+            assertTrue(ch.writeOutbound(new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK)));
+            ReferenceCountUtil.release(ch.readOutbound());
+
+            assertFalse(ch.isActive());
+        } finally {
+            request.release();
+            ch.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    public void testMaxPipelineDepthMustBePositive() {
+        assertThrows(IllegalArgumentException.class, new Executable() {
+            @Override
+            public void execute() {
+                new HttpServerCodec(new HttpDecoderConfig(), 0);
+            }
+        });
+    }
+
+    @Test
+    public void testDefaultMaxPipelineDepthLimitsPipelinedRequests() {
+        // A peer pipelining more requests than the default limit in a single read, without ever reading the
+        // responses, must not be able to make the codec queue an unbounded number of pending requests.
+        final EmbeddedChannel ch = new EmbeddedChannel(new HttpServerCodec());
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i <= HttpServerCodec.DEFAULT_MAX_PIPELINE_DEPTH; i++) {
+            sb.append("GET / HTTP/1.1\r\nHost: netty.io\r\nContent-Length: 0\r\n\r\n");
+        }
+        final ByteBuf requests = Unpooled.copiedBuffer(sb.toString(), CharsetUtil.US_ASCII);
+        try {
+            DecoderException e = assertThrows(DecoderException.class, new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    ch.writeInbound(requests.retainedDuplicate());
+                }
+            });
+            assertThat(e.getCause(), instanceOf(IllegalStateException.class));
+
+            int decodedRequests = 0;
+            for (;;) {
+                Object msg = ch.readInbound();
+                if (msg == null) {
+                    break;
+                }
+                if (msg instanceof HttpRequest) {
+                    decodedRequests++;
+                }
+                ReferenceCountUtil.release(msg);
+            }
+            assertEquals(HttpServerCodec.DEFAULT_MAX_PIPELINE_DEPTH, decodedRequests);
+
+            // Everything that follows is discarded.
+            assertFalse(ch.writeInbound(requests.retainedDuplicate()));
+
+            // Writing the response will close the channel.
+            assertTrue(ch.writeOutbound(new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK)));
+            ReferenceCountUtil.release(ch.readOutbound());
+
+            assertFalse(ch.isActive());
+        } finally {
+            requests.release();
+            ch.finishAndReleaseAll();
+        }
     }
 
     private static ByteBuf prepareDataChunk(int size) {
