@@ -1422,6 +1422,19 @@ public class HttpResponseDecoderTest {
         assertFalse(channel.finish());
     }
 
+    @Test
+    public void testNulAfterVersionTokenIsRejected() {
+        // A NUL right after the version token must not be trimmed away.
+        testInvalidHeaders0(Unpooled.copiedBuffer("HTTP/1.1" + (char) 0 + " 200 OK\r\n" +
+                "Content-Length: 0\r\n\r\n", CharsetUtil.US_ASCII));
+    }
+
+    @Test
+    public void testNulInVersionProtocolNameIsRejected() {
+        testInvalidHeaders0(Unpooled.copiedBuffer("HT" + (char) 0 + "TP/1.1 200 OK\r\n" +
+                "Content-Length: 0\r\n\r\n", CharsetUtil.US_ASCII));
+    }
+
     private static void testHeaderNameEndsWithControlChar(int controlChar) {
         ByteBuf responseBuffer = Unpooled.buffer();
         responseBuffer.writeCharSequence("HTTP/1.1 200 OK\r\n" +

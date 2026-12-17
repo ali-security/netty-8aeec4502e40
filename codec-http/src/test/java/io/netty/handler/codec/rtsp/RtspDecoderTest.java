@@ -24,11 +24,14 @@ import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.codec.http.HttpRequest;
 import io.netty.util.CharsetUtil;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -89,5 +92,40 @@ public class RtspDecoderTest {
         assertFalse(req.decoderResult().isSuccess());
 
         ch.finishAndReleaseAll();
+    }
+
+    @Test
+    public void testRejectsNulInVersionToken() {
+        byte[] data = ("PLAY rtsp://172.20.184.218:554/stream \u0000RTSP/1.0\r\n"
+            + "CSeq: 1\r\n\r\n")
+            .getBytes(CharsetUtil.ISO_8859_1);
+
+        EmbeddedChannel ch = new EmbeddedChannel(new RtspDecoder());
+        ch.writeInbound(Unpooled.wrappedBuffer(data));
+
+        HttpObject res = ch.readInbound();
+        assertNotNull(res);
+        HttpRequest req = assertInstanceOf(HttpRequest.class, res);
+        assertFalse(req.decoderResult().isSuccess());
+
+        ch.finishAndReleaseAll();
+    }
+
+    @Test
+    public void testRtspVersionsRejectsControlCharsAroundVersion() {
+        assertRtspVersionRejected("\u0000RTSP/1.0");
+        assertRtspVersionRejected("RTSP/1.0\u0000");
+        assertRtspVersionRejected(" RTSP/1.0");
+        assertRtspVersionRejected("");
+        assertSame(RtspVersions.RTSP_1_0, RtspVersions.valueOf("rtsp/1.0"));
+    }
+
+    private static void assertRtspVersionRejected(final String text) {
+        assertThrows(IllegalArgumentException.class, new Executable() {
+            @Override
+            public void execute() {
+                RtspVersions.valueOf(text);
+            }
+        });
     }
 }
